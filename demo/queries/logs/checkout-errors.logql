@@ -1,0 +1,2 @@
+# since=6h limit=500
+{env="prod", service=~"api|billing"} | json | level="error" |= "checkout"

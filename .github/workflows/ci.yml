@@ -1,0 +1,89 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  smoke:
+    name: ${{ matrix.os }} · nvim ${{ matrix.nvim }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+        nvim: [stable]
+        include:
+          - os: ubuntu-latest
+            nvim: v0.10.4 # oldest supported
+    env:
+      LOKI_VERSION: v3.7.11
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: rhysd/action-setup-vim@v1
+        with:
+          neovim: true
+          version: ${{ matrix.nvim }}
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.x"
+
+      - name: Install logcli
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          case "$RUNNER_OS" in
+            Linux)   asset=logcli-linux-amd64.zip;       bin=logcli-linux-amd64;       exe=logcli ;;
+            macOS)   asset=logcli-darwin-arm64.zip;      bin=logcli-darwin-arm64;      exe=logcli ;;
+            Windows) asset=logcli-windows-amd64.exe.zip; bin=logcli-windows-amd64.exe; exe=logcli.exe ;;
+          esac
+          dir="$RUNNER_TEMP/logcli"
+          mkdir -p "$dir"
+          gh release download "$LOKI_VERSION" --repo grafana/loki --pattern "$asset" --dir "$dir"
+          unzip -o "$dir/$asset" -d "$dir"
+          mv "$dir/$bin" "$dir/$exe"
+          chmod +x "$dir/$exe"
+          echo "$dir" >> "$GITHUB_PATH"
+
+      - name: Unit tests
+        shell: bash
+        run: |
+          nvim -l tests/unit.lua
+          if [ "$RUNNER_OS" != Windows ]; then TZ=Europe/Prague nvim -l tests/unit.lua; fi
+
+      - name: Smoke test against the mock Loki + Prometheus
+        shell: bash
+        run: |
+          logcli --version | head -1
+          curl --version | head -1
+          nvim --version | head -1
+          python demo/mock_server.py 3999 > mock.log 2>&1 &
+          for i in $(seq 1 30); do
+            curl -sf "http://127.0.0.1:3999/api/v1/query?query=up" > /dev/null && break
+            sleep 1
+          done
+          nvim --headless -u NONE -i NONE -c "luafile tests/smoke.lua"
+
+      - name: Mock server log
+        if: failure()
+        shell: bash
+        run: cat mock.log || true
+
+  format:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: JohnnyMorganz/stylua-action@v4
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+          version: 2.7.0
+          args: --check lua tests demo

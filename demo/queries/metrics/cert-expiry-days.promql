@@ -1,0 +1,2 @@
+# type=instant sort=asc
+(probe_ssl_earliest_cert_expiry - time()) / 86400
